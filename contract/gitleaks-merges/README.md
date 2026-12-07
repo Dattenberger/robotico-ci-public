@@ -3,7 +3,7 @@
 `gitleaks-merges.sh` and `gitleaks.pin` are byte copies from robotico-packages' `packages/dev-hooks/checks/`.
 The script scans what merge commits bring themselves (the lines no parent had, which gitleaks' patch scan never
 shows). The pin travels beside it because both the script and `actions/gitleaks-pinned` validate the same scanner
-version, image digest and Linux x64 archive checksum. `SOURCE.json` records the source commit and both sha256s;
+version, image digest and Linux x64 and arm64 archive checksums. `SOURCE.json` records the source commit and both sha256s;
 `tests/test_workflows.py` checks the hashes and modes (100755 for the script, 100644 for the pin).
 `actions/gitleaks-merges/run.sh` runs the script with exactly one of `image` or `binary`.
 Both `actions/gitleaks-merges` and `actions/gitleaks-scan` use that runner. It accepts an optional `A..B` range
