@@ -16,7 +16,7 @@
 # robotico-ci byte-copies the merge CLI together with this pin, without gitleaks.sh.
 read_pin() {
     local line key value seen=" "
-    VERSION=""; IMAGE=""; LINUX_X64_SHA256=""
+    VERSION=""; IMAGE=""; LINUX_X64_SHA256=""; LINUX_ARM64_SHA256=""
     [ -f "$SCRIPT_DIR/gitleaks.pin" ] && [ -r "$SCRIPT_DIR/gitleaks.pin" ] || return 1
     while IFS= read -r line || [ -n "$line" ]; do
         case "$line" in ''|\#*) continue ;; esac
@@ -26,11 +26,12 @@ read_pin() {
             version) [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1; VERSION=$value ;;
             image) [[ "$value" =~ ^[a-z0-9./-]+@sha256:[0-9a-f]{64}$ ]] || return 1; IMAGE=$value ;;
             linux_x64_sha256) [[ "$value" =~ ^[0-9a-f]{64}$ ]] || return 1; LINUX_X64_SHA256=$value ;;
+            linux_arm64_sha256) [[ "$value" =~ ^[0-9a-f]{64}$ ]] || return 1; LINUX_ARM64_SHA256=$value ;;
             *) return 1 ;;
         esac
         seen="$seen$key "
     done < "$SCRIPT_DIR/gitleaks.pin"
-    [ -n "$VERSION" ] && [ -n "$IMAGE" ] && [ -n "$LINUX_X64_SHA256" ]
+    [ -n "$VERSION" ] && [ -n "$IMAGE" ] && [ -n "$LINUX_X64_SHA256" ] && [ -n "$LINUX_ARM64_SHA256" ]
 }
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 if ! read_pin; then

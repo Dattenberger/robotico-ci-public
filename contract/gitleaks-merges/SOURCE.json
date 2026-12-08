@@ -1,10 +1,10 @@
 {
   "repo": "Dattenberger/robotico-packages",
   "path": "packages/dev-hooks/checks/gitleaks-merges.sh",
-  "commit": "ac803e39efd6241f374fafcc4c638dccfd99fbbf",
-  "tag": "pending",
+  "commit": "799dbc3b0fb6677a00edb7fc755989c9e44c5be1",
+  "tag": "dev-hooks-v0.12.0",
   "files": {
-    "gitleaks-merges.sh": "6459ebad04423ef86fbac06bdf3fa539836c1ed983d441dc609fe8cdf3c87eca",
-    "gitleaks.pin": "d7b85293dd262322a06e8e06ad1802df08f6796683881a719152d2ec74d0304c"
+    "gitleaks-merges.sh": "7b74a92bfd3742e092b111308e58e5bcc842e0f8160f107fdf4059d6f587661b",
+    "gitleaks.pin": "f6d18db6e28bc16b2bd8db29961c1dba82bfd75af6ad3722154c1ed56e913e02"
   }
 }

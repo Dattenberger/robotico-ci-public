@@ -351,7 +351,8 @@ class PinnedBinary(unittest.TestCase):
         path.write_text("#!/bin/bash\n" + body)
         path.chmod(0o755)
 
-    def release(self, version: str = VERSION, *, member: str = "gitleaks", executable: bool = True) -> None:
+    def release(self, version: str = VERSION, *, member: str = "gitleaks", executable: bool = True,
+                key: str = "linux_x64_sha256") -> None:
         body = f'#!/bin/bash\necho "{version}"\n'.encode()
         with tarfile.open(self.archive, "w:gz") as archive:
             entry = tarfile.TarInfo(member)
@@ -361,7 +362,7 @@ class PinnedBinary(unittest.TestCase):
             extra = tarfile.TarInfo("unwanted")
             archive.addfile(extra, io.BytesIO())
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
-        self.pin.write_text(PIN.read_text().replace(PIN_VALUES["linux_x64_sha256"], digest))
+        self.pin.write_text(PIN.read_text().replace(PIN_VALUES[key], digest))
 
     def run_action(self, **env: str) -> subprocess.CompletedProcess:
         self.output.write_text("")
@@ -408,6 +409,16 @@ class PinnedBinary(unittest.TestCase):
                                  f"v{VERSION}/gitleaks_{VERSION}_linux_x64.tar.gz")
                 self.assertEqual(list(self.runner_temp.iterdir()), [install])
 
+    def test_an_arm64_runner_downloads_the_arm64_release_with_its_checksum(self) -> None:
+        self.release(key="linux_arm64_sha256")
+        r = self.run_action(RUNNER_ARCH="ARM64")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.curl_args.read_text().splitlines()[-1], "https://github.com/gitleaks/gitleaks/releases/"
+                         f"download/v{VERSION}/gitleaks_{VERSION}_linux_arm64.tar.gz")
+        # The same archive under the x64 checksum must not pass on arm64: each architecture has its own pin value.
+        self.release(key="linux_x64_sha256")
+        self.assert_infrastructure_failure(self.run_action(RUNNER_ARCH="ARM64"))
+
     def test_a_missing_path_binary_downloads_the_release(self) -> None:
         (self.bin / "gitleaks").unlink()
         # Only these tools are visible, so a scanner installed on the host cannot satisfy command -v.
@@ -430,6 +441,8 @@ class PinnedBinary(unittest.TestCase):
                  valid + f"linux_x64_sha256={PIN_VALUES['linux_x64_sha256']}\n",
                  valid.replace(f"version={VERSION}\n", ""), valid.replace(f"image={IMAGE}\n", ""),
                  valid.replace(f"linux_x64_sha256={PIN_VALUES['linux_x64_sha256']}\n", ""),
+                 valid.replace(f"linux_arm64_sha256={PIN_VALUES['linux_arm64_sha256']}\n", ""),
+                 valid.replace(PIN_VALUES["linux_arm64_sha256"], "A" * 64),
                  valid.replace(VERSION, f"v{VERSION}"), valid.replace(IMAGE, "unpinned:latest"),
                  valid.replace(PIN_VALUES["linux_x64_sha256"], "A" * 64),
                  valid.replace(VERSION, "$(touch injected)"), valid.replace("version=", "version ="),
@@ -450,11 +463,12 @@ class PinnedBinary(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_other_runner_platforms_fail_without_downloading(self) -> None:
-        for os_name, arch in (("Windows", "X64"), ("Linux", "ARM64"), ("", "")):
+        for os_name, arch in (("Windows", "X64"), ("Windows", "ARM64"), ("Linux", "ARM"), ("Linux", "X86"),
+                              ("", "")):
             with self.subTest(os=os_name, arch=arch):
                 r = self.run_action(RUNNER_OS=os_name, RUNNER_ARCH=arch)
                 self.assert_infrastructure_failure(r)
-                self.assertIn("Linux x64 only", r.stdout)
+                self.assertIn("Linux x64 and arm64 only", r.stdout)
                 self.assertEqual(self.curl_args.read_text(), "")
 
     def test_download_and_extraction_failures_are_infrastructure_errors(self) -> None:

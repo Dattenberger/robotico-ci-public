@@ -27,15 +27,15 @@ class Copy(unittest.TestCase):
         self.assertEqual(source['repo'], 'Dattenberger/robotico-packages')
         self.assertEqual(source['path'], 'packages/dev-hooks/checks/gitleaks-merges.sh')
         self.assertRegex(source['commit'], r'^[0-9a-f]{40}$')
-        self.assertEqual(source['tag'], 'pending')
+        self.assertRegex(source['tag'], r'^dev-hooks-v[0-9]+\.[0-9]+\.[0-9]+$')
         self.assertEqual(list(source['files']), ['gitleaks-merges.sh', 'gitleaks.pin'])
         for name, digest in source['files'].items():
             self.assertEqual(digest, hashlib.sha256((CONTRACT / name).read_bytes()).hexdigest())
 
-    def test_the_pin_has_the_three_strict_values(self) -> None:
+    def test_the_pin_has_the_four_strict_values(self) -> None:
         values = dict(line.split('=', 1) for line in (CONTRACT / 'gitleaks.pin').read_text().splitlines()
                       if line and not line.startswith('#'))
-        self.assertEqual(set(values), {'version', 'image', 'linux_x64_sha256'})
+        self.assertEqual(set(values), {'version', 'image', 'linux_x64_sha256', 'linux_arm64_sha256'})
         self.assertRegex(values['version'], r'^[0-9]+\.[0-9]+\.[0-9]+$')
         self.assertRegex(values['image'], r'^[a-z0-9./-]+@sha256:[0-9a-f]{64}$')
         self.assertRegex(values['linux_x64_sha256'], r'^[0-9a-f]{64}$')
@@ -127,12 +127,14 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(doc['name'], 'secret-scan')
         self.assertEqual(doc['on'], {'pull_request': {'types': ['opened', 'synchronize', 'reopened', 'edited']}, 'workflow_call': {'inputs': {
             'history': {'description': 'History to scan: full or pr (pr requires a pull_request event)',
-                        'type': 'string', 'default': 'full'}}}})
+                        'type': 'string', 'default': 'full'},
+            'runs-on': {'description': 'Runner label for this scan, for example an arm64 runner; empty keeps the '
+                                       'default route', 'type': 'string', 'default': ''}}}})
         self.assertEqual(doc['permissions'], {'contents': 'read'})
         self.assertEqual(set(doc['jobs']), {'gitleaks'})
         job = doc['jobs']['gitleaks']
         self.assertEqual(set(job), {'runs-on', 'timeout-minutes', 'steps'})
-        self.assertEqual(job['runs-on'], RUNNER)
+        self.assertEqual(job['runs-on'], "${{ inputs.runs-on || vars.CI_RUNS_ON_S || 'ubuntu-latest' }}")
         self.assertEqual(job['timeout-minutes'], 30)
 
     def test_fetch_takes_inputs_from_env_and_scan_uses_the_public_remote_action(self) -> None:
@@ -160,14 +162,21 @@ class WorkflowShape(unittest.TestCase):
         doc = load(ROOT / '.github/workflows/ci.yml')
         self.assertEqual(doc['on'], {'pull_request': None, 'push': {'branches': ['main']}})
         self.assertEqual(doc['permissions'], {'contents': 'read'})
-        self.assertEqual(set(doc['jobs']), {'ci'})
+        self.assertEqual(set(doc['jobs']), {'ci', 'arm64'})
+        fixture = {'name': 'Finding fixture', 'run': 'bash tests/finding-fixture.sh'}
+        checkout_step = {'uses': CHECKOUT, 'with': {'fetch-depth': 0, 'persist-credentials': False}}
         job = doc['jobs']['ci']
         self.assertEqual(set(job), {'runs-on', 'steps'})
         self.assertEqual(job['runs-on'], RUNNER)
-        checkout, tests, scan = job['steps']
-        self.assertEqual(checkout, {'uses': CHECKOUT, 'with': {'fetch-depth': 0, 'persist-credentials': False}})
+        checkout, tests, scan, finding = job['steps']
+        self.assertEqual(checkout, checkout_step)
         self.assertEqual(tests, {'name': 'Unit tests', 'run': 'python3 -m unittest discover -s tests -t .'})
         self.assertEqual(scan, {'uses': './actions/gitleaks-scan'})
+        self.assertEqual(finding, fixture)
+        # The arm64 job proves the same scan and fixture natively; it is not the required check.
+        arm = doc['jobs']['arm64']
+        self.assertEqual(arm, {'runs-on': 'ubuntu-24.04-arm', 'steps': [checkout_step, {'uses': './actions/gitleaks-scan'},
+                                                                     fixture]})
 
 
 class FetchHistory(unittest.TestCase):

@@ -5,8 +5,8 @@ organisation ruleset; the private `robotico-ci` builds its own workflows on top 
 
 The secret scan runs the pinned gitleaks binary over git history, then scans the content merge commits bring
 themselves (which the ordinary patch scan misses). A finding or an incomplete scan fails the job. The installer
-reuses a binary of the pinned version or downloads the Linux x64 release and verifies its checksum; no Docker is
-needed. Standalone merge scans can also use the pinned Docker image.
+reuses a binary of the pinned version or downloads the Linux x64 or arm64 release (by `RUNNER_ARCH`) and verifies
+its checksum from the pin; no Docker is needed. Standalone merge scans can also use the pinned Docker image.
 
 Configure an organisation ruleset of type `workflows` to require
 `.github/workflows/secret-scan.yml` from this repository at `v1`. It runs on every pull request, scanning
@@ -26,7 +26,8 @@ jobs:
       history: full
 ```
 
-`history` defaults to `full`. Set it to `pr` to scan the PR range in a calling workflow triggered by
+`runs-on` optionally names the runner label for the scan, for example an arm64 runner; empty keeps the default
+route. `history` defaults to `full`. Set it to `pr` to scan the PR range in a calling workflow triggered by
 `pull_request`; other events fail with that setting. Direct PR runs of the required workflow always select the PR
 range. On a `pull_request` event, a reusable `history: full` call scans the union of the repository's default
 branch history and the PR head's history, including findings removed by later commits. Commits reachable only
@@ -78,7 +79,9 @@ are byte copies; comments in those copies retain their source context. The two s
 
 Run `python3 -m unittest discover -s tests -t .` for offline unittest tests with fake tools and the copied safe
 YAML loader (PyYAML, supplied by the supported runners), and `bash -n` on every `.sh` file. This repository's `ci`
-job runs the unit tests and the local composite over its full history, so a PR tests its own action tree. Move the
+job runs the unit tests and the local composite over its full history, so a PR tests its own action tree; it and
+the `arm64` job then run `tests/finding-fixture.sh`, which needs a clean history to pass and a generated token to
+fail, so both architectures are compared on the same input. Move the
 `v1` tag only after a green `ci` run.
 
 When releasing a new composite input, publish the composite first and move `v1` after its checks pass. Publish
