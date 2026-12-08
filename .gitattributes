@@ -1,0 +1,5 @@
+# Text files are stored and checked out with LF on every platform. Git for Windows defaults to
+# core.autocrlf=true and would check them out with CRLF; checks that compare bytes (generated files,
+# hashes, golden files) then fail on Windows only. Binary files are detected and left alone.
+# Rules for single paths follow this line, so they win over it (STANDARD.md S-core-27).
+* text=auto eol=lf
