@@ -133,9 +133,15 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(doc['permissions'], {'contents': 'read'})
         self.assertEqual(set(doc['jobs']), {'gitleaks'})
         job = doc['jobs']['gitleaks']
-        self.assertEqual(set(job), {'runs-on', 'timeout-minutes', 'steps'})
+        self.assertEqual(set(job), {'runs-on', 'timeout-minutes', 'concurrency', 'steps'})
         self.assertEqual(job['runs-on'], "${{ inputs.runs-on || vars.CI_RUNS_ON_S || 'ubuntu-latest' }}")
         self.assertEqual(job['timeout-minutes'], 30)
+        self.assertEqual(job['concurrency'], {
+            'group': "rci-secret-scan-${{ github.repository }}-${{ github.event_name == 'pull_request' && "
+                     "(inputs.history == 'pr' || inputs.history == '') && "
+                     "format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}",
+            'cancel-in-progress': "${{ github.event_name == 'pull_request' && (inputs.history == 'pr' || inputs.history == '') }}",
+        })
 
     def test_fetch_takes_inputs_from_env_and_scan_uses_the_public_remote_action(self) -> None:
         fetch, select, scan = load(ROOT / '.github/workflows/secret-scan.yml')['jobs']['gitleaks']['steps']
