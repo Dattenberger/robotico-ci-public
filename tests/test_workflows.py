@@ -150,6 +150,7 @@ class WorkflowShape(unittest.TestCase):
         self.assertEqual(fetch['env'], {'RCI_TOKEN': '${{ github.token }}', 'RCI_SERVER': '${{ github.server_url }}',
                                         'RCI_REPO': '${{ github.repository }}', 'RCI_SHA': '${{ github.sha }}',
                                         'RCI_HISTORY': '${{ inputs.history }}', 'RCI_EVENT': '${{ github.event_name }}',
+                                        'RCI_BASE': '${{ github.event.pull_request.base.sha }}',
                                         'RCI_HEAD': '${{ github.event.pull_request.head.sha }}',
                                         'RCI_DEFAULT_BRANCH': '${{ github.event.repository.default_branch }}'})
         self.assertNotIn('${{', fetch['run'])
@@ -282,17 +283,94 @@ class FetchHistory(unittest.TestCase):
             self.assertEqual(self.git(ws, 'rev-list', '--count', '--all'), '4')
             self.assertNotIn('t0ken', (ws / '.git/config').read_text())
 
-    def test_pr_mode_fetch_is_unchanged(self) -> None:
+    def test_pr_mode_fetches_only_base_head_and_event_commit(self) -> None:
         with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
             tmp = Path(raw)
             head = self.origin(tmp)
+            origin = tmp / 'owner/repo.git'
+            base = self.git(origin, 'rev-parse', 'main')
+            other = self.git(origin, 'rev-parse', 'side')
+            env = dict(os.environ, GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@t', GIT_COMMITTER_NAME='t',
+                       GIT_COMMITTER_EMAIL='t@t')
+            merge = subprocess.run(['git', '-C', str(origin), 'commit-tree', f'{head}^{{tree}}', '-p', base,
+                                    '-p', head, '-m', 'pr merge'], env=env, check=True, capture_output=True,
+                                   text=True).stdout.strip()
+            self.git(origin, 'update-ref', 'refs/pull/2/merge', merge)
             for history in ('pr', ''):
-                ws = tmp / ('ws-' + history)
-                ws.mkdir()
-                result = self.fetch(tmp, head, ws, RCI_HISTORY=history, RCI_EVENT='pull_request')
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertEqual(self.git(ws, 'rev-list', '--count', '--all'), '4')
-                self.assertEqual(self.git(ws, 'rev-parse', 'HEAD'), head)
+                with self.subTest(history=history):
+                    ws = tmp / f'ws-{history or "empty"}'
+                    ws.mkdir()
+                    result = self.fetch(tmp, merge, ws, RCI_HISTORY=history, RCI_EVENT='pull_request',
+                                        RCI_BASE=base, RCI_HEAD=head)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.git(ws, 'rev-parse', 'HEAD'), merge)
+                    self.assertEqual(self.git(ws, 'rev-parse', 'refs/remotes/rci/base'), base)
+                    self.assertEqual(self.git(ws, 'rev-parse', 'refs/remotes/rci/head'), head)
+                    self.assertEqual(self.git(ws, 'rev-parse', 'refs/remotes/rci/checkout'), merge)
+                    self.assertEqual(self.git(ws, 'for-each-ref', '--format=%(refname)').split(),
+                                     ['refs/remotes/rci/base', 'refs/remotes/rci/checkout', 'refs/remotes/rci/head'])
+                    self.assertNotIn(other, self.git(ws, 'rev-list', '--all').splitlines())
+                    self.assertEqual(self.git(ws, 'rev-list', '--count', '--all'), '4')
+                    self.assertEqual(self.git(ws, 'rev-list', f'{base}..{head}').splitlines(), [head])
+                    self.assertNotIn('t0ken', (ws / '.git/config').read_text())
+            # Equal base/head/checkout SHAs (e.g. an empty PR) still fetch cleanly into distinct destination refs.
+            same = tmp / 'ws-same'
+            same.mkdir()
+            result = self.fetch(tmp, base, same, RCI_HISTORY='pr', RCI_EVENT='pull_request',
+                                RCI_BASE=base, RCI_HEAD=base)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.git(same, 'for-each-ref', '--format=%(refname)').split(),
+                             ['refs/remotes/rci/base', 'refs/remotes/rci/checkout', 'refs/remotes/rci/head'])
+
+    def test_pr_mode_rejects_invalid_or_missing_shas_before_fetching(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
+            tmp = Path(raw)
+            head = self.origin(tmp)
+            base = self.git(tmp / 'owner/repo.git', 'rev-parse', 'main')
+            umlaut_sha = base[:39] + 'ä'
+            cases = (('', head), (base, ''), ('main', head), (base, 'HEAD'), (base.upper(), head),
+                     (base, head.upper()), (base + '\n', head), (base, head + '\n'),
+                     (umlaut_sha, head), (base, umlaut_sha), ('$(touch injected)', head))
+            for history in ('pr', ''):
+                for n, (pr_base, pr_head) in enumerate(cases):
+                    with self.subTest(history=history, base=pr_base, head=pr_head):
+                        ws = tmp / f'ws-{history or "empty"}-{n}'
+                        ws.mkdir()
+                        result = self.fetch(tmp, head, ws, RCI_HISTORY=history, RCI_EVENT='pull_request',
+                                            RCI_BASE=pr_base, RCI_HEAD=pr_head, LC_ALL='de_DE.utf8')
+                        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                        self.assertIn('::error::invalid pull request commit SHAs', result.stdout)
+                        self.assertEqual(list(ws.iterdir()), [])
+                        self.assertFalse((ws / 'injected').exists())
+            ws_sha = tmp / 'ws-umlaut-sha'
+            ws_sha.mkdir()
+            result = self.fetch(tmp, umlaut_sha, ws_sha, RCI_HISTORY='pr', RCI_EVENT='pull_request',
+                                RCI_BASE=base, RCI_HEAD=head, LC_ALL='de_DE.utf8')
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('::error::invalid commit SHA', result.stdout)
+            self.assertEqual(list(ws_sha.iterdir()), [])
+
+    def test_invalid_history_or_non_pr_event_fails_before_fetching(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
+            tmp = Path(raw)
+            head = self.origin(tmp)
+            base = self.git(tmp / 'owner/repo.git', 'rev-parse', 'main')
+            cases = (
+                ('typo', 'pull_request', '::error::history must be pr or full'),
+                ('typo', 'push', '::error::history must be pr or full'),
+                ('pr', 'push', '::error::history: pr requires a pull_request event'),
+                ('pr', 'workflow_dispatch', '::error::history: pr requires a pull_request event'),
+                ('', 'push', '::error::history: pr requires a pull_request event'),
+            )
+            for n, (history, event, expected_err) in enumerate(cases):
+                with self.subTest(history=history, event=event):
+                    ws = tmp / f'ws-bad-mode-{n}'
+                    ws.mkdir()
+                    result = self.fetch(tmp, head, ws, RCI_HISTORY=history, RCI_EVENT=event,
+                                        RCI_BASE=base, RCI_HEAD=head)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(expected_err, result.stdout)
+                    self.assertEqual(list(ws.iterdir()), [])
 
     def test_full_pr_rejects_invalid_or_missing_scope_before_fetching(self) -> None:
         with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
@@ -342,7 +420,7 @@ class FetchHistory(unittest.TestCase):
 
 class SelectHistory(unittest.TestCase):
     def select(self, history: str, event: str, base: str = 'a' * 40, head: str = 'b' * 40,
-               default: str = '') -> tuple:
+               default: str = '', **extra_env: str) -> tuple:
         with tempfile.TemporaryDirectory(prefix='rci-select-history-') as tmp:
             if default:
                 subprocess.run(['git', 'init', '-q', tmp], check=True)
@@ -355,7 +433,7 @@ class SelectHistory(unittest.TestCase):
                 subprocess.run(['git', '-C', tmp, 'update-ref', 'refs/remotes/rci/default', tip], check=True)
             output = Path(tmp) / 'output'
             env = dict(os.environ, RCI_HISTORY=history, RCI_EVENT=event, RCI_BASE=base, RCI_HEAD=head,
-                       GITHUB_OUTPUT=str(output), GIT_CEILING_DIRECTORIES=str(Path(tmp).parent))
+                       GITHUB_OUTPUT=str(output), GIT_CEILING_DIRECTORIES=str(Path(tmp).parent), **extra_env)
             steps = load(ROOT / '.github/workflows/secret-scan.yml')['jobs']['gitleaks']['steps']
             script = step_named(steps, 'Select history')['run']
             result = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
@@ -409,6 +487,22 @@ class SelectHistory(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertIn('::error::invalid pull request commit SHAs', result.stdout)
                 self.assertEqual(output, '')
+
+    def test_non_ascii_shas_are_rejected_under_german_locale(self) -> None:
+        umlaut_base = 'a' * 39 + 'ä'
+        umlaut_head = 'b' * 39 + 'ä'
+        for base, head in ((umlaut_base, 'b' * 40), ('a' * 40, umlaut_head)):
+            with self.subTest(mode='pr', base=base, head=head):
+                result, output = self.select('pr', 'pull_request', base, head, LC_ALL='de_DE.utf8')
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('::error::invalid pull request commit SHAs', result.stdout)
+                self.assertEqual(output, '')
+        with self.subTest(mode='full', head=umlaut_head):
+            result, output = self.select('full', 'pull_request', head=umlaut_head, default='present',
+                                         LC_ALL='de_DE.utf8')
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('::error::invalid pull request head SHA', result.stdout)
+            self.assertEqual(output, '')
 
 
 class YamlsafeTest(unittest.TestCase):

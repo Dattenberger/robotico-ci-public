@@ -38,7 +38,9 @@ come from the merged tree as in every other mode. The synthetic PR merge commit 
 selection; actual merges in either selected history are scanned for their own content.
 
 Other events using `history: full` retain the all-branch, all-tag scan and checkout of the event commit.
-The `pr` mode keeps its `base.sha..head.sha` selection and existing fetch behaviour.
+The `pr` mode (including direct `pull_request` runs) scans `base.sha..head.sha` and fetches only `base.sha`,
+`head.sha` and the event commit with complete histories (no unrelated branches or tags), checking out the event commit
+as above.
 The workflow fetches with plain git rather than `actions/checkout`, whose credential cleanup fails on a gitlink
 that has no `.gitmodules` entry.
 It needs an empty workspace, so it runs only on ephemeral runners (the CI pool, GitHub-hosted). A self-hosted
