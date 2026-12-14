@@ -206,3 +206,74 @@ class ScanScope(unittest.TestCase):
         result = self.scan(workspace=workspace, RCI_REVISIONS=revisions)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('found potential secrets', result.stdout)
+
+    def pr_workflow(self, history: str = 'pr', tag: str = 'pr') -> tuple[Path, str]:
+        origin = self.tmp / f'owner/repo-{tag}.git'
+        origin.parent.mkdir(exist_ok=True)
+        self.git('clone', '-q', '--bare', str(self.repo), str(origin))
+        subprocess.run(['git', '-C', str(origin), 'config', 'uploadpack.allowAnySHA1InWant', 'true'],
+                       env=self.env, check=True, capture_output=True, text=True)
+        base = self.tips['trunk']
+        head = self.tips['pr']
+        merge = subprocess.run(['git', '-C', str(origin), 'commit-tree', f'{head}^{{tree}}', '-p', base,
+                                '-p', head, '-m', 'pr merge'], env=self.env, check=True, capture_output=True,
+                               text=True).stdout.strip()
+        subprocess.run(['git', '-C', str(origin), 'update-ref', 'refs/pull/1/merge', merge],
+                       env=self.env, check=True, capture_output=True, text=True)
+        workspace = self.tmp / f'workspace-{tag}'
+        workspace.mkdir()
+        output = self.tmp / f'output-{tag}'
+        env = dict(self.env, RCI_HISTORY=history, RCI_EVENT='pull_request',
+                   RCI_BASE=base, RCI_HEAD=head, RCI_SHA=merge,
+                   RCI_DEFAULT_BRANCH='trunk', RCI_TOKEN='fixture', RCI_SERVER=f'file://{self.tmp}',
+                   RCI_REPO=f'owner/repo-{tag}.git', GITHUB_OUTPUT=str(output))
+        steps = load(ROOT / '.github/workflows/secret-scan.yml')['jobs']['gitleaks']['steps']
+        for name in ('Fetch history', 'Select history'):
+            result = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail',
+                                     '-c', step_named(steps, name)['run']],
+                                    cwd=workspace, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        refs = subprocess.run(['git', '-C', str(workspace), 'for-each-ref', '--format=%(refname)'],
+                              env=self.env, check=True, capture_output=True, text=True).stdout.split()
+        self.assertEqual(refs, ['refs/remotes/rci/base', 'refs/remotes/rci/checkout', 'refs/remotes/rci/head'])
+        selected = dict(line.split('=', 1) for line in output.read_text().splitlines())
+        self.assertEqual(selected, {'range': f'{base}..{head}'})
+        return workspace, selected['range']
+
+    def test_pr_workflow_excludes_base_and_foreign_findings_and_scans_pr_merges(self) -> None:
+        self.finding('trunk', merge=True)
+        self.finding('trunk')
+        self.finding('other', merge=True)
+        self.finding('other')
+        self.git('tag', 'foreign-only', self.tips['other'])
+        for history, tag in (('pr', 'pr'), ('', 'empty')):
+            with self.subTest(history=history):
+                workspace, selected = self.pr_workflow(history=history, tag=tag)
+                for merges in (False, True):
+                    result = self.scan(merges, workspace=workspace, RCI_RANGE=selected)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    if merges:
+                        self.assertIn('1 merge(s)', result.stdout)
+                        self.assertNotIn(self.merges['other'], result.stdout)
+                        self.assertNotIn(self.merges['trunk'], result.stdout)
+                    else:
+                        actual = set((self.tmp / 'scanned').read_text().splitlines())
+                        expected = set(self.git('rev-list', selected).splitlines())
+                        self.assertEqual(actual, expected)
+                        self.assertIn(self.tips['pr'], actual)
+                        self.assertNotIn(self.tips['trunk'], actual)
+                        self.assertNotIn(self.tips['other'], actual)
+
+    def test_pr_workflow_own_commit_finding_fails(self) -> None:
+        self.finding('pr')
+        workspace, selected = self.pr_workflow()
+        result = self.scan(workspace=workspace, RCI_RANGE=selected)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('found potential secrets', result.stdout)
+
+    def test_pr_workflow_own_merge_finding_fails(self) -> None:
+        self.finding('pr', merge=True)
+        workspace, selected = self.pr_workflow()
+        result = self.scan(merges=True, workspace=workspace, RCI_RANGE=selected)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('found potential secrets', result.stdout)
