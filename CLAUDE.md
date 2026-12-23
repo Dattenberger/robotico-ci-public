@@ -1,8 +1,9 @@
 # CLAUDE.md — robotico-ci-public
 
 The public half of Robotico's CI: building blocks that every repository of the organisation, public ones included,
-may run. Today that is the secret scan (gitleaks). Everything that needs internal names, tokens or reports stays in the
-private `robotico-ci`.
+may run. Today that is the secret scan (gitleaks) and the JSON Schemas under `schema/`, generated in `robotico-ci` and
+never edited here ([README.md](README.md#json-schemas)). Everything that needs internal names, tokens or reports stays
+in the private `robotico-ci`.
 
 <!-- toc -->
 **Contents**
