@@ -1,7 +1,8 @@
 # robotico-ci-public
 
 Public CI building blocks of Robotico. Repositories of the `Dattenberger` organisation run them through an
-organisation ruleset; the private `robotico-ci` builds its own workflows on top of them.
+organisation ruleset; the private `robotico-ci` builds its own workflows on top of them. The repository also publishes
+the [JSON Schemas](#json-schemas) of the organisation's repository declarations.
 
 The secret scan runs the pinned gitleaks binary over git history, then scans the content merge commits bring
 themselves (which the ordinary patch scan misses). A finding or an incomplete scan fails the job. The installer
@@ -78,6 +79,24 @@ The source and update procedure are in [contract/gitleaks-merges/README.md](cont
 change the scan in dev-hooks first, then copy it here. The contract script, pin, provenance and `.gitleaks.toml`
 are byte copies; comments in those copies retain their source context. The two standalone composites share
 `install.sh` and `run.sh` with `gitleaks-scan`, so callers never need nested action references.
+
+## JSON Schemas
+
+`schema/<block>/<n>.schema.json` describes version `<n>` of a declaration file such as `.worktree.jsonc`; the schema's
+`title` names the file. Name the raw URL as `$schema`, and an editor completes keys and marks errors:
+
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/Dattenberger/robotico-ci-public/main/schema/worktree/1.schema.json",
+  "schema": 1
+}
+```
+
+The files are generated in the private `robotico-ci` and copied here byte for byte; change them there, never here. Its
+nightly job compares the two. The URLs read `main`, so publishing a schema does not move the `v1` tag, which binds the
+secret scan. A published version keeps its path for as long as it is read.
+
+## Tests and releases
 
 Run `python3 -m unittest discover -s tests -t .` for offline unittest tests with fake tools and the copied safe
 YAML loader (PyYAML, supplied by the supported runners), and `bash -n` on every `.sh` file. This repository's `ci`
