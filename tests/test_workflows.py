@@ -7,6 +7,7 @@ Workflow and action YAML uses the same safe loader as the source repository; she
 import hashlib
 import json
 import os
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -233,6 +234,38 @@ class FetchHistory(unittest.TestCase):
         script = step_named(steps, 'Fetch history')['run']
         return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
                               cwd=workspace, env=env, capture_output=True, text=True)
+
+    def test_fetch_retries_only_until_success_or_the_third_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
+            tmp = Path(raw)
+            merge = self.origin(tmp)
+            wrapper = tmp / 'git'
+            wrapper.write_text("""#!/bin/bash
+if [[ " $* " == *" fetch "* ]]; then
+    echo attempt >> ../attempts
+    if (( $(wc -l < ../attempts) <= FAILURES )); then exit "$FAIL_CODE"; fi
+fi
+exec "$REAL_GIT" "$@"
+""")
+            wrapper.chmod(0o755)
+            # Exercise retries without spending wall time on the backoff.
+            (tmp / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+            (tmp / 'sleep').chmod(0o755)
+            for failures, code, expected, status in ((0, 128, 1, 0), (1, 128, 2, 0), (2, 128, 3, 0),
+                                                      (3, 128, 3, 128), (1, 143, 1, 143)):
+                with self.subTest(failures=failures, code=code):
+                    ws = tmp / f'ws-{failures}-{code}'
+                    ws.mkdir()
+                    attempts = tmp / 'attempts'
+                    attempts.write_text('')
+                    result = self.fetch(tmp, merge, ws, PATH=f"{tmp}:{os.environ['PATH']}",
+                                        REAL_GIT=shutil.which('git'), FAILURES=str(failures), FAIL_CODE=str(code))
+                    self.assertEqual(len(attempts.read_text().splitlines()), expected)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    if status:
+                        self.assertFalse((ws / 'c.txt').exists())
+                    else:
+                        self.assertEqual(self.git(ws, 'rev-parse', 'HEAD'), merge)
 
     def test_full_history_of_a_repository_with_a_broken_gitlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix='rci-fetch-') as raw:
