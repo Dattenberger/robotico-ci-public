@@ -243,7 +243,12 @@ class FetchHistory(unittest.TestCase):
             wrapper.write_text("""#!/bin/bash
 if [[ " $* " == *" fetch "* ]]; then
     echo attempt >> ../attempts
-    if (( $(wc -l < ../attempts) <= FAILURES )); then exit "$FAIL_CODE"; fi
+    if (( $(wc -l < ../attempts) <= FAILURES )); then
+        case "$FAIL_CODE" in
+            INT|TERM) kill -s "$FAIL_CODE" "$PPID"; exit 128 ;;
+            *) exit "$FAIL_CODE" ;;
+        esac
+    fi
 fi
 exec "$REAL_GIT" "$@"
 """)
@@ -252,7 +257,8 @@ exec "$REAL_GIT" "$@"
             (tmp / 'sleep').write_text('#!/bin/sh\nexit 0\n')
             (tmp / 'sleep').chmod(0o755)
             for failures, code, expected, status in ((0, 128, 1, 0), (1, 128, 2, 0), (2, 128, 3, 0),
-                                                      (3, 128, 3, 128), (1, 143, 1, 143)):
+                                                      (3, 128, 3, 128), (1, 143, 1, 143),
+                                                      (1, 'INT', 1, 130), (1, 'TERM', 1, 143)):
                 with self.subTest(failures=failures, code=code):
                     ws = tmp / f'ws-{failures}-{code}'
                     ws.mkdir()
